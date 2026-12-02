@@ -339,3 +339,76 @@ def test_reorder_candidates_need_an_offset_and_a_known_organization(client):
     unknown = "0d6f1a52-6a0e-4a43-9d2b-1f6a7c1e0099"
     res = client.post(f"/v1/organizations/{unknown}/reorder-candidates", json=RUN, headers=AUTH)
     assert res.status_code == 404
+
+
+SCENARIO = f"/v1/organizations/{ORG}/scenario-simulations"
+SPIKE = {**RUN, "adjustments": {"demandMultiplier": 1, "leadTimeShiftDays": 2,
+                                "skuDemandMultipliers": [{"skuId": SKU_FULL, "multiplier": 10}]}}
+
+
+def test_scenario_simulation_needs_the_token(client):
+    assert client.post(SCENARIO, json=SPIKE).status_code == 401
+
+
+def test_scenario_simulation_compares_baseline_and_scenario(client):
+    res = client.post(SCENARIO, json=SPIKE, headers=AUTH)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["organizationId"] == ORG and body["asOf"] == "2026-06-30T18:00:00Z"
+    assert body["adjustments"] == {
+        "demandMultiplier": 1.0, "leadTimeShiftDays": 2.0,
+        "skuDemandMultipliers": [{"skuId": SKU_FULL, "multiplier": 10.0}]}
+    pairs = {p["skuCode"]: p for p in body["pairs"]}
+    assert set(pairs) == {"SKU-LOW", "SKU-FULL"}
+
+    full = pairs["SKU-FULL"]
+    assert full["demandMultiplier"] == 10.0
+    assert full["baseline"]["shouldReorder"] is False
+    assert full["scenario"]["meanDailyDemand"] == 40.0
+    assert full["scenario"]["leadTimeDays"] == 8.4
+    assert full["change"] == "no_reorder"  # 500 on hand still above the point
+    low = pairs["SKU-LOW"]
+    assert low["change"] == "still_reorder" and low["stockoutRisk"] is True
+    assert low["scenario"]["reorderPoint"] > low["baseline"]["reorderPoint"]
+
+    assert body["summary"] == {
+        "pairs": 2, "skipped": 2, "baselineReorders": 1, "scenarioReorders": 1,
+        "newlyReorder": 0, "noLongerReorder": 0,
+        "baselineOrderUnits": low["baseline"]["suggestedOrderQty"],
+        "scenarioOrderUnits": low["scenario"]["suggestedOrderQty"],
+        "baselineStockoutRisks": 1, "scenarioStockoutRisks": 1}
+    assert {s["reason"] for s in body["skipped"]} == {"no_lead_time_history",
+                                                      "no_preferred_supplier"}
+    assert SKU_FOREIGN not in res.text
+
+
+def test_scenario_digest_ignores_the_run_time_but_follows_the_adjustments(client, source):
+    first = client.post(SCENARIO, json=SPIKE, headers=AUTH).json()["resultDigest"]
+    assert len(first) == 64
+    later = {**SPIKE, "asOf": "2026-06-30T23:00:00Z"}
+    assert client.post(SCENARIO, json=later, headers=AUTH).json()["resultDigest"] == first
+    other = {**SPIKE, "adjustments": {"demandMultiplier": 2}}
+    assert client.post(SCENARIO, json=other, headers=AUTH).json()["resultDigest"] != first
+    source.positions[ORG][0] = StockPosition(SKU_LOW, "SKU-LOW", WH, "WH-MAIN", STEADY, False, 9, 0)
+    assert client.post(SCENARIO, json=SPIKE, headers=AUTH).json()["resultDigest"] != first
+
+
+@pytest.mark.parametrize("adjustments, field", [
+    ({"demandMultiplier": 11}, "adjustments.demandMultiplier"),
+    ({"leadTimeShiftDays": -121}, "adjustments.leadTimeShiftDays"),
+    ({"skuDemandMultipliers": [{"skuId": "nope", "multiplier": 2}]},
+     "adjustments.skuDemandMultipliers.0.skuId"),
+    ({"growth": 2}, "adjustments.growth"),
+])
+def test_scenario_simulation_validates_adjustments(client, adjustments, field):
+    res = client.post(SCENARIO, json={**RUN, "adjustments": adjustments}, headers=AUTH)
+    assert res.status_code == 422
+    assert [d["field"] for d in res.json()["error"]["details"]] == [field]
+
+
+def test_scenario_simulation_refuses_repeated_skus_and_missing_adjustments(client):
+    twice = [{"skuId": SKU_LOW, "multiplier": 2}, {"skuId": SKU_LOW, "multiplier": 3}]
+    res = client.post(SCENARIO, json={**RUN, "adjustments": {"skuDemandMultipliers": twice}},
+                      headers=AUTH)
+    assert res.status_code == 422 and "repeats" in res.json()["error"]["message"]
+    assert client.post(SCENARIO, json=RUN, headers=AUTH).status_code == 422

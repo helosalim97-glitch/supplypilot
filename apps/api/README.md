@@ -505,6 +505,80 @@ curl -X POST .../reorders/$ID/decision -H "Authorization: Bearer $TOKEN" \
   change: proposals are never edited or deleted, and a decided or superseded
   proposal never changes again.
 
+## Demand scenarios
+
+A sandbox for "what if?" questions: what would the reorder picture look like
+if demand doubled, one SKU spiked, or a supplier took ten days longer
+(migration `0013_demand_scenarios`). Running a scenario never creates
+proposals or orders; it stores a snapshot comparing the observed (baseline)
+and adjusted answers for every stocked SKU/warehouse pair.
+
+| Method | Path | Role |
+|---|---|---|
+| `GET` | `/v1/organizations/:orgId/scenarios` | viewer |
+| `POST` | `/v1/organizations/:orgId/scenarios` | manager |
+| `GET` | `/v1/organizations/:orgId/scenarios/:id` | viewer |
+| `POST` | `/v1/organizations/:orgId/scenarios/:id/versions` | manager |
+| `POST` | `/v1/organizations/:orgId/scenarios/:id/runs` | manager |
+| `GET` | `/v1/organizations/:orgId/scenarios/:id/runs` | viewer |
+| `GET` | `/v1/organizations/:orgId/scenarios/:id/runs/:runId` | viewer |
+
+### Scenarios and versions
+
+```bash
+curl -X POST .../scenarios -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{ "name": "Holiday spike",
+        "adjustments": { "demandMultiplier": 1.5,
+                         "skuDemandMultipliers": [{ "skuId": "'$SKU'", "multiplier": 4 }],
+                         "leadTimeShiftDays": 3 },
+        "settings": { "demandWindowDays": 30 } }'
+```
+
+- `adjustments`: `demandMultiplier` (0–10, default 1) scales every SKU's
+  observed daily demand; `skuDemandMultipliers` (up to 500, one per SKU)
+  replace it for those SKUs; `leadTimeShiftDays` (−120 to 120, default 0) is
+  added to each preferred supplier's observed mean lead time (floored at 0).
+  At least one of them must change something.
+- `settings`: the reorder-run settings with the same bounds as
+  `POST .../reorders/runs`; omitted values use the worker's defaults.
+- Optional `description` (≤ 1000 characters) and `note` (≤ 500, per version).
+- Names are unique per organization, ignoring case: `409 scenario_name_taken`.
+- A scenario starts at version 1. Changing it adds a version:
+  `POST .../versions` with `{ baseVersion, adjustments, settings?, note? }`.
+  The scenario row is locked and `baseVersion` must still be the latest, so
+  two people editing at once can't overwrite each other: `409 stale_version`
+  tells the second one to reload. Versions are never edited or deleted.
+- `GET .../scenarios/:id` returns every version, newest first.
+
+### Runs (snapshots)
+
+```bash
+curl -X POST .../scenarios/$ID/runs -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{ "version": 1, "asOf": "2026-11-30T18:00:00Z" }'
+```
+
+- `version` defaults to the latest; `asOf` (with an offset) reads demand and
+  lead times up to that time instead of now.
+- The API sends the version's adjustments and settings to the worker
+  (`POST /v1/organizations/:orgId/scenario-simulations`), checks the answer
+  and stores it as an immutable snapshot: `summary` (pairs, reorders and
+  order units on both sides, pairs that newly need or no longer need a
+  reorder, stock-out risks), per-pair `baseline` / `scenario` numbers with
+  `change` and `stockoutRisk`, and the `skipped` pairs.
+- Each snapshot carries the worker's `resultDigest`, which covers the
+  adjustments, settings and results but not the run time. Running the same
+  version over unchanged facts returns the stored snapshot with `200` and
+  `Idempotent-Replayed: true` instead of `201`; one row per version and
+  digest (unique constraint).
+- `GET .../runs` lists snapshots of every version, newest first, without the
+  per-pair detail (`limit`, `offset`); `GET .../runs/:runId` has everything
+  plus the version's adjustments.
+- `503 worker_unavailable` stores nothing.
+- Creating, versioning and running are in the audit trail as
+  `demand_scenario.created`, `.version_added` and `.run`. Triggers keep
+  versions and snapshots append-only and only let a scenario move to the next
+  saved version.
+
 ## Errors
 
 Every error response has the same shape:
@@ -525,7 +599,7 @@ Every error response has the same shape:
 | 401 | `unauthorized` |
 | 403 | `forbidden`, `self_decision_not_allowed` |
 | 404 | `not_found` |
-| 409 | `duplicate_code`, `idempotency_conflict`, `insufficient_stock`, `import_already_applied`, `purchase_order_not_editable`, `invalid_status_transition`, `purchase_order_not_receivable`, `over_receipt`, `proposal_not_pending`, `proposal_outdated` |
+| 409 | `duplicate_code`, `idempotency_conflict`, `insufficient_stock`, `import_already_applied`, `purchase_order_not_editable`, `invalid_status_transition`, `purchase_order_not_receivable`, `over_receipt`, `proposal_not_pending`, `proposal_outdated`, `scenario_name_taken`, `stale_version` |
 | 422 | `validation_failed` (with `details`), `nothing_to_apply` |
 | 500 | `internal_error` |
 | 503 | `worker_unavailable` |
@@ -572,6 +646,11 @@ proposals, concurrent runs (never two open proposals for a pair), approving
 into a draft order, three concurrent decisions (one wins, at most one order),
 pairs approved during a run, archived suppliers, tenant scoping and the
 guard trigger.
+
+`scenarios.db.spec.ts` covers case-insensitive names per organization, six
+concurrent edits on the same base version (one wins), snapshot replay by
+digest under concurrency, tenant scoping, the append-only triggers and the
+column checks.
 
 `test:db` runs the specs one at a time (`--runInBand`), since each migrates
 its own schema from scratch.

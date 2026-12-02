@@ -13,7 +13,8 @@ import json
 import logging
 import re
 import uuid
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query, Request
@@ -28,6 +29,8 @@ from .proposals import (MAX_DEMAND_WINDOW_DAYS, MIN_DEMAND_WINDOW_DAYS, Candidat
 from .reorder import (MAX_DEMAND_DAYS, MAX_REVIEW_DAYS, MAX_SERVICE_LEVEL, MIN_SERVICE_LEVEL,
                       LeadTime, ReorderInput, ReorderInputError,
                       ReorderResult, calculate)
+from .scenarios import (MAX_DEMAND_MULTIPLIER, MAX_LEAD_TIME_SHIFT_DAYS, MAX_SKU_OVERRIDES,
+                        Adjustments, PairOutcome, ScenarioError, Summary, simulate, summarize)
 from .repository import (LeadTimeSource, PostgresLeadTimeSource, ReorderSource, Supplier,
                          read_only_connection)
 from .settings import Settings
@@ -83,6 +86,30 @@ class ReorderCandidatesBody(BaseModel):
     review_period_days: float = Field(7, alias="reviewPeriodDays", ge=0, le=MAX_REVIEW_DAYS)
 
 
+class SkuMultiplierBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    sku_id: uuid.UUID = Field(alias="skuId")
+    multiplier: float = Field(ge=0, le=MAX_DEMAND_MULTIPLIER)
+
+
+class AdjustmentsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    demand_multiplier: float = Field(1.0, alias="demandMultiplier", ge=0,
+                                     le=MAX_DEMAND_MULTIPLIER)
+    sku_demand_multipliers: list[SkuMultiplierBody] = Field(
+        default_factory=list, alias="skuDemandMultipliers", max_length=MAX_SKU_OVERRIDES)
+    lead_time_shift_days: float = Field(0.0, alias="leadTimeShiftDays",
+                                        ge=-MAX_LEAD_TIME_SHIFT_DAYS, le=MAX_LEAD_TIME_SHIFT_DAYS)
+
+
+class ScenarioSimulationBody(ReorderCandidatesBody):
+    """Run settings plus what the scenario changes."""
+
+    adjustments: AdjustmentsBody
+
+
 class WorkerError(Exception):
     def __init__(self, status: int, code: str, message: str) -> None:
         super().__init__(message)
@@ -123,6 +150,11 @@ def create_app(settings: Settings | None = None, source: ReorderSource | None = 
     async def reorder_input_error(request: Request, exc: ReorderInputError):
         return _envelope(request, 422, "validation_failed", "Request validation failed",
                          [{"field": exc.field, "message": exc.message}])
+
+    @app.exception_handler(ScenarioError)
+    async def scenario_error(request: Request, exc: ScenarioError):
+        return _envelope(request, 422, "validation_failed", "Request validation failed",
+                         [{"field": f"adjustments.{exc.field}", "message": exc.message}])
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
@@ -235,48 +267,164 @@ def create_app(settings: Settings | None = None, source: ReorderSource | None = 
 
         Read-only: the API stores the candidates as proposals for people to decide on.
         """
-        as_of = body.as_of or datetime.now(timezone.utc)
-        if as_of.tzinfo is None:
-            raise WorkerError(422, "validation_failed", "asOf must include a time zone offset")
-        org = org_or_404(src, organization_id)
-
-        # Demand: whole UTC days ending with as_of's day (that day up to as_of).
-        last_day = as_of.astimezone(timezone.utc).date()
-        demand_from = datetime.combine(last_day - timedelta(days=body.demand_window_days - 1),
-                                       datetime.min.time(), tzinfo=timezone.utc)
-        lead_from = as_of - timedelta(days=body.lead_time_window_days)
-
-        by_supplier: dict[str, list] = {}
-        for delivery in src.deliveries(org, lead_from, as_of):
-            by_supplier.setdefault(delivery.supplier_id, []).append(delivery)
-        lead_times = {}
-        for supplier_id, deliveries in by_supplier.items():
-            samples, excluded = build_samples(deliveries)
-            lead_times[supplier_id] = summarize_samples(samples, excluded)
-
-        params = CandidateParams(demand_window_days=body.demand_window_days,
-                                 service_level=body.service_level,
-                                 review_period_days=body.review_period_days)
-        candidates, skipped = plan_candidates(
-            src.stock_positions(org), src.daily_issues(org, demand_from, as_of), lead_times,
-            params, last_day)
+        facts = load_facts(src, organization_id, body)
+        candidates, skipped = plan_candidates(facts.positions, facts.issues, facts.lead_times,
+                                              facts.params, facts.last_day)
         return {
-            "organizationId": org,
-            "asOf": _iso(as_of),
-            "parameters": {
-                "demandWindowDays": body.demand_window_days,
-                "demandFrom": _iso(demand_from),
-                "leadTimeWindowDays": body.lead_time_window_days,
-                "leadTimeFrom": _iso(lead_from),
-                "serviceLevel": body.service_level,
-                "reviewPeriodDays": body.review_period_days,
-            },
+            "organizationId": facts.org,
+            "asOf": _iso(facts.as_of),
+            "parameters": facts.parameters,
             "candidates": [_candidate_json(c) for c in candidates],
             "skipped": [_skipped_json(s) for s in skipped],
         }
 
+    @app.post("/v1/organizations/{organization_id}/scenario-simulations")
+    def scenario_simulation(organization_id: uuid.UUID, body: ScenarioSimulationBody,
+                            src: Source):
+        """Baseline vs scenario reorder answers for every stocked pair.
+
+        Read-only, like a reorder run: the API keeps the answer as a snapshot.
+        """
+        sku_multipliers: dict[str, float] = {}
+        for entry in body.adjustments.sku_demand_multipliers:
+            sku_id = str(entry.sku_id)
+            if sku_id in sku_multipliers:
+                raise WorkerError(422, "validation_failed",
+                                  f"skuDemandMultipliers repeats SKU {sku_id}")
+            sku_multipliers[sku_id] = entry.multiplier
+        adjustments = Adjustments(demand_multiplier=body.adjustments.demand_multiplier,
+                                  sku_demand_multipliers=sku_multipliers,
+                                  lead_time_shift_days=body.adjustments.lead_time_shift_days)
+        facts = load_facts(src, organization_id, body)
+        outcomes, skipped = simulate(facts.positions, facts.issues, facts.lead_times,
+                                     facts.params, facts.last_day, adjustments)
+        result = {
+            "adjustments": _adjustments_json(adjustments),
+            "summary": _summary_json(summarize(outcomes, skipped)),
+            "pairs": [_outcome_json(o) for o in outcomes],
+            "skipped": [_skipped_json(s) for s in skipped],
+        }
+        # Like a candidate digest: the facts, settings and answers, not the
+        # run time, so rerunning over unchanged data gives the same digest.
+        settings = {k: v for k, v in facts.parameters.items()
+                    if k not in ("demandFrom", "leadTimeFrom")}
+        canonical = json.dumps({**result, "settings": settings}, sort_keys=True,
+                               separators=(",", ":"))
+        return {"organizationId": facts.org, "asOf": _iso(facts.as_of),
+                "parameters": facts.parameters, **result,
+                "resultDigest": hashlib.sha256(canonical.encode()).hexdigest()}
+
     return app
 
+
+@dataclass(frozen=True)
+class Facts:
+    org: str
+    as_of: datetime
+    last_day: date
+    parameters: dict
+    params: CandidateParams
+    positions: list[StockPosition]
+    issues: dict
+    lead_times: dict[str, LeadTimeStats]
+
+
+def load_facts(src: ReorderSource, organization_id: uuid.UUID,
+               body: ReorderCandidatesBody) -> Facts:
+    """Stock, daily demand and lead times for one run, read once."""
+    as_of = body.as_of or datetime.now(timezone.utc)
+    if as_of.tzinfo is None:
+        raise WorkerError(422, "validation_failed", "asOf must include a time zone offset")
+    org = str(organization_id)
+    if not src.organization_exists(org):
+        raise WorkerError(404, "not_found", "Organization not found")
+
+    # Demand: whole UTC days ending with as_of's day (that day up to as_of).
+    last_day = as_of.astimezone(timezone.utc).date()
+    demand_from = datetime.combine(last_day - timedelta(days=body.demand_window_days - 1),
+                                   datetime.min.time(), tzinfo=timezone.utc)
+    lead_from = as_of - timedelta(days=body.lead_time_window_days)
+
+    by_supplier: dict[str, list] = {}
+    for delivery in src.deliveries(org, lead_from, as_of):
+        by_supplier.setdefault(delivery.supplier_id, []).append(delivery)
+    lead_times = {}
+    for supplier_id, deliveries in by_supplier.items():
+        samples, excluded = build_samples(deliveries)
+        lead_times[supplier_id] = summarize_samples(samples, excluded)
+
+    return Facts(
+        org=org, as_of=as_of, last_day=last_day,
+        parameters={
+            "demandWindowDays": body.demand_window_days,
+            "demandFrom": _iso(demand_from),
+            "leadTimeWindowDays": body.lead_time_window_days,
+            "leadTimeFrom": _iso(lead_from),
+            "serviceLevel": body.service_level,
+            "reviewPeriodDays": body.review_period_days,
+        },
+        params=CandidateParams(demand_window_days=body.demand_window_days,
+                               service_level=body.service_level,
+                               review_period_days=body.review_period_days),
+        positions=src.stock_positions(org),
+        issues=src.daily_issues(org, demand_from, as_of),
+        lead_times=lead_times,
+    )
+
+
+def _adjustments_json(adjustments: Adjustments) -> dict:
+    return {
+        "demandMultiplier": adjustments.demand_multiplier,
+        "skuDemandMultipliers": [{"skuId": sku, "multiplier": m} for sku, m
+                                 in sorted(adjustments.sku_demand_multipliers.items())],
+        "leadTimeShiftDays": adjustments.lead_time_shift_days,
+    }
+
+
+def _summary_json(summary: Summary) -> dict:
+    return {
+        "pairs": summary.pairs,
+        "skipped": summary.skipped,
+        "baselineReorders": summary.baseline_reorders,
+        "scenarioReorders": summary.scenario_reorders,
+        "newlyReorder": summary.newly_reorder,
+        "noLongerReorder": summary.no_longer_reorder,
+        "baselineOrderUnits": summary.baseline_order_units,
+        "scenarioOrderUnits": summary.scenario_order_units,
+        "baselineStockoutRisks": summary.baseline_stockout_risks,
+        "scenarioStockoutRisks": summary.scenario_stockout_risks,
+    }
+
+
+def _brief_json(result: ReorderResult) -> dict:
+    """The parts of a calculation a scenario comparison needs."""
+    return {
+        "shouldReorder": result.should_reorder,
+        "suggestedOrderQty": result.suggested_order_qty,
+        "reorderPoint": result.reorder_point,
+        "safetyStock": result.safety_stock,
+        "orderUpTo": result.order_up_to,
+        "daysOfCover": _round(result.days_of_cover, 1),
+        "meanDailyDemand": _round(result.mean_daily_demand, 3),
+        "leadTimeDays": _round(result.lead_time_days),
+        "warnings": list(result.warnings),
+    }
+
+
+def _outcome_json(outcome: PairOutcome) -> dict:
+    position = outcome.position
+    return {
+        **_position_json(position),
+        "supplierId": position.supplier_id,
+        "onHand": position.on_hand,
+        "onOrder": position.on_order,
+        "demandMultiplier": outcome.demand_multiplier,
+        "leadTimeSampleCount": outcome.lead_time.sample_count,
+        "baseline": _brief_json(outcome.baseline),
+        "scenario": _brief_json(outcome.scenario),
+        "change": outcome.change,
+        "stockoutRisk": outcome.stockout_risk,
+    }
 
 def _position_json(position: StockPosition) -> dict:
     return {"skuId": position.sku_id, "skuCode": position.sku_code,

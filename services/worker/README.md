@@ -118,6 +118,32 @@ with a reason: `no_preferred_supplier`, `supplier_archived`,
 Order multiples and minimum order quantities are 1 for now; the catalog has
 no pack sizes yet.
 
+## Scenario simulations
+
+`POST /v1/organizations/{orgId}/scenario-simulations` takes the same settings
+as reorder candidates plus the scenario's `adjustments`:
+
+```json
+{ "asOf": "2026-11-30T18:00:00Z", "demandWindowDays": 30,
+  "adjustments": { "demandMultiplier": 1.5, "leadTimeShiftDays": 3,
+                   "skuDemandMultipliers": [{ "skuId": "…", "multiplier": 4 }] } }
+```
+
+It reads the same facts once and runs the calculator twice per pair: as
+observed (baseline) and with each day's demand multiplied (the per-SKU
+multiplier wins over `demandMultiplier`) and the supplier's mean lead time
+shifted by `leadTimeShiftDays` (floored at 0, capped at 365). Each pair in
+`pairs` has `baseline` and `scenario` (reorder flag, suggested quantity,
+reorder point, safety stock, order-up-to, days of cover, mean demand, lead
+time, warnings), `change` (`newly_reorder`, `no_longer_reorder`,
+`still_reorder`, `no_reorder`) and `stockoutRisk` (on hand covers fewer days
+than the scenario lead time). `summary` counts both sides; `skipped` uses
+the reorder-candidate reasons, with `no_demand` only when a pair has no
+demand either way. `resultDigest` is a SHA-256 over the adjustments,
+settings and results, not the run time. Multipliers are 0–10, the lead-time
+shift −120 to 120 days, at most 500 per-SKU entries with no repeats. Nothing
+is written.
+
 ## Running
 
 ```bash
