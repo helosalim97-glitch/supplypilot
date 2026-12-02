@@ -12,6 +12,7 @@ import {
   parseListParams,
   type PurchaseOrderSummary,
 } from '@/lib/purchase-orders';
+import { OrgNav } from '../org-nav';
 import { StatusBadge } from './status-badge';
 
 export const metadata: Metadata = { title: 'Purchase orders' };
@@ -38,6 +39,7 @@ export default async function PurchaseOrdersPage({
       <p className="breadcrumbs">
         <Link href="/orgs">Organizations</Link> / {membership.name}
       </p>
+      <OrgNav orgId={orgId} current="purchase-orders" />
       <h1>Purchase orders</h1>
       <p className="muted">
         Signed in as <strong>{membership.role}</strong>.
