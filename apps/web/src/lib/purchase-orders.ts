@@ -166,13 +166,14 @@ export const ACTION_LABELS: Record<PurchaseOrderAction, string> = {
 };
 
 /** Notice shown after the API accepted an action. */
-export const ACTION_NOTICES: Record<PurchaseOrderAction | 'received', string> = {
+export const ACTION_NOTICES: Record<PurchaseOrderAction | 'received' | 'reorder', string> = {
   submit: 'Submitted for approval.',
   approve: 'Purchase order approved.',
   reject: 'Purchase order rejected.',
   cancel: 'Purchase order cancelled.',
   reopen: 'Reopened as a draft.',
   received: 'Delivery recorded and stock updated.',
+  reorder: 'Draft purchase order raised from the reorder proposal. Submit it for approval when ready.',
 };
 
 /** Status-change actions the role could take on an order in this status. */
