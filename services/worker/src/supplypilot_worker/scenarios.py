@@ -161,20 +161,24 @@ def simulate(
         spread = stats.std_dev_days or 0.0
         lead_days = _shifted(stats.mean_days, adjustments.lead_time_shift_days)
 
-        def run(demand: list[float], mean_days: float) -> ReorderResult:
-            return calculate(ReorderInput(
-                daily_demand=demand,
-                lead_time=LeadTime(mean_days, spread, "observed"),
-                on_hand=position.on_hand,
-                on_order=position.on_order,
-                service_level=params.service_level,
-                review_period_days=params.review_period_days,
-            ))
-
-        outcomes.append(PairOutcome(position, stats, factor, lead_days,
-                                    run(observed, stats.mean_days),
-                                    run(scenario_demand, lead_days)))
+        outcomes.append(PairOutcome(
+            position, stats, factor, lead_days,
+            _reorder(position, params, observed, stats.mean_days, spread),
+            _reorder(position, params, scenario_demand, lead_days, spread),
+        ))
     return outcomes, skipped
+
+
+def _reorder(position: StockPosition, params: CandidateParams, demand: list[float],
+             mean_days: float, spread_days: float) -> ReorderResult:
+    return calculate(ReorderInput(
+        daily_demand=demand,
+        lead_time=LeadTime(mean_days, spread_days, "observed"),
+        on_hand=position.on_hand,
+        on_order=position.on_order,
+        service_level=params.service_level,
+        review_period_days=params.review_period_days,
+    ))
 
 
 def summarize(outcomes: list[PairOutcome], skipped: list[Skipped]) -> Summary:

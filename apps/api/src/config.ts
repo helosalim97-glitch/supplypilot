@@ -64,3 +64,32 @@ export function loadWorkerClientConfig(env: NodeJS.ProcessEnv = process.env): Wo
   }
   return { url: url?.replace(/\/+$/, '') ?? null, serviceToken, timeoutMs };
 }
+
+export interface ExplanationConfig {
+  /** `mock` (deterministic, no API key) or `off` (every request answers 503). */
+  model: 'mock' | 'off';
+  /** Tokens one organization may spend on explanations per UTC day, failed replies included. */
+  dailyTokenBudget: number;
+  maxOutputTokens: number;
+}
+
+export function loadExplanationConfig(env: NodeJS.ProcessEnv = process.env): ExplanationConfig {
+  const model = env.EXPLANATION_MODEL || 'mock';
+  if (model !== 'mock' && model !== 'off') {
+    throw new Error(`EXPLANATION_MODEL must be "mock" or "off", got "${model}"`);
+  }
+  const whole = (name: string, fallback: number, min: number, max: number): number => {
+    const raw = env[name];
+    if (raw === undefined || raw === '') return fallback;
+    const value = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    if (!(value >= min && value <= max)) {
+      throw new Error(`${name} must be a whole number from ${min} to ${max}, got "${raw}"`);
+    }
+    return value;
+  };
+  return {
+    model,
+    dailyTokenBudget: whole('EXPLANATION_DAILY_TOKEN_BUDGET', 50_000, 0, 10_000_000),
+    maxOutputTokens: whole('EXPLANATION_MAX_OUTPUT_TOKENS', 800, 100, 4_000),
+  };
+}

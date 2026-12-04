@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  lint:
+    name: Lint (ESLint + Ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      # No lockfile is committed yet, so dependencies resolve on every run.
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm lint
+      - run: pip install ruff
+      - run: pnpm lint:py
+
+  api:
+    name: API (typecheck, unit tests, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm --filter @supplypilot/api typecheck
+      # Without TEST_DATABASE_URL the *.db.spec.ts suites are skipped; the database job runs them.
+      - run: pnpm --filter @supplypilot/api test
+      - run: pnpm --filter @supplypilot/api build
+      - name: Check the migrations folder
+        run: node apps/api/dist/migrations/check-cli.js --static
+
+  web:
+    name: Web (typecheck, tests, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: pnpm install --no-frozen-lockfile
+      - run: pnpm --filter @supplypilot/web typecheck
+      - run: pnpm --filter @supplypilot/web test
+      - run: pnpm --filter @supplypilot/web build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+
+  python:
+    name: Worker and fixtures (pytest, unittest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install -e "services/worker[dev]"
+      - name: Worker tests (database tests skipped here)
+        working-directory: services/worker
+        run: python -m pytest
+      - name: Fixture tests
+        working-directory: packages/fixtures
+        run: python -m unittest discover -s tests -t .
+
+  database:
+    name: Migrations and database tests (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: supplypilot
+          POSTGRES_PASSWORD: supplypilot_ci
+          POSTGRES_DB: supplypilot
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U supplypilot -d supplypilot"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://supplypilot:supplypilot_ci@localhost:5432/supplypilot
+      TEST_DATABASE_URL: postgres://supplypilot:supplypilot_ci@localhost:5432/supplypilot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pnpm install --no-frozen-lockfile
+      # Applies every migration to the empty database, re-runs the runner (must apply
+      # nothing) and compares schema_migrations with the folder.
+      - name: Migrations apply cleanly from scratch
+        run: pnpm --filter @supplypilot/api migrate:check
+      # Each suite migrates into its own throwaway schema. --runInBand: the
+      # receipts suite flakes when the suites share the database in parallel.
+      - name: API database tests
+        run: pnpm --filter @supplypilot/api test:db
+      - run: pip install -e "services/worker[dev]"
+      # The worker reads the tables migrated above; its tests roll back their rows.
+      - name: Worker database tests
+        working-directory: services/worker
+        run: python -m pytest tests/test_repository_db.py
+      # The demo seed must keep working against the current schema; the second run only renews tokens.
+      - name: Demo seed (twice)
+        run: |
+          pnpm --filter @supplypilot/api demo:seed > /dev/null
+          pnpm --filter @supplypilot/api demo:seed > "$RUNNER_TEMP/demo-seed.out"
+          grep -q 'only the tokens were renewed' "$RUNNER_TEMP/demo-seed.out"
