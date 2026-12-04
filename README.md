@@ -2,7 +2,7 @@
 
 **Inventory intelligence for multi-location merchants.** SupplyPilot shows which stockouts come from late suppliers, which purchase orders are delayed, and what a proposed reorder would do to inventory and cash, with the numbers behind every recommendation.
 
-> **Status:** early development. The project is being built over a 6-week roadmap (see below). It uses only synthetic data and local mocks.
+> **Status:** all six weeks of the roadmap are done (see below): a working API, forecasting worker and web app with a seeded demo. It uses only synthetic data and local mocks, including a deterministic mock in place of a real AI model.
 
 ## The problem
 
@@ -72,18 +72,17 @@ flowchart LR
   API --> Audit[(Audit trail)]
 ```
 
-### Planned repository layout
+### Repository layout
 
 ```text
 supplypilot/
+├── apps/api/              # NestJS domain API, SQL migrations, demo seed
 ├── apps/web/              # Next.js frontend
-├── services/api/          # NestJS domain API
-├── services/worker/       # FastAPI forecasting worker
-├── packages/contracts/    # OpenAPI contracts and generated clients
-├── packages/fixtures/     # synthetic demo data
-├── infra/compose/         # local services
-├── tests/                 # integration and end-to-end tests
-└── docs/                  # architecture decisions and progress notes
+├── services/worker/       # FastAPI forecasting worker (lead times, reorder maths, scenarios)
+├── packages/fixtures/     # synthetic supply chain data generator
+├── infra/compose/         # PostgreSQL and Redis for local development
+├── scripts/demo.py        # API walkthrough of the demo
+└── docs/                  # setup guide, demo script, ADRs and progress notes
 ```
 
 ## Design rules
@@ -104,26 +103,34 @@ supplypilot/
 | Week 3 | **Stock ledger & CSV import** — Add append-only inventory events and movement endpoint, project stock balances and expose GET /v1/inventory, add CSV upload, column mapping and preview, deduplicate rows and apply imports as movements in a job | ✅ Done |
 | Week 4 | **Purchasing & receiving** — Add purchase orders and lines, add approval state machine with audit events, record receipts including partial shipments, add purchase order list, approval and receiving screens | ✅ Done |
 | Week 5 | **Reorder & scenarios** — Bootstrap FastAPI worker with lead-time statistics, add reorder-point calculator with unit tests, add reorder proposals and decision endpoint, add demand scenario sandbox with versioned snapshots, show reorder evidence and scenario results | ✅ Done |
-| Week 6 | **AI explanations & release** — Add explanation adapter with mock model and citation checks, cover invalid output, prompt injection and cross-tenant evidence, add lint, typecheck, test and migration checks, add setup guide, demo script and progress notes | Planned |
+| Week 6 | **AI explanations & release** — Add explanation adapter with mock model and citation checks, cover invalid output, prompt injection and cross-tenant evidence, add lint, typecheck, test and migration checks, add setup guide, demo script and progress notes | ✅ Done |
 
 ## Documentation
 
+- [Setup guide](docs/setup.md)
+- [Demo script](docs/demo.md)
 - [Architecture decisions](docs/adr/README.md)
 - [Week 01 acceptance cases](docs/acceptance/week-01-monorepo-and-fixtures.md)
-- [Progress notes](docs/progress/week-01.md)
+- Progress notes: [week 1](docs/progress/week-01.md), [weeks 2–6](docs/progress/weeks-02-06.md)
+- [API](apps/api/README.md), [web](apps/web/README.md) and [worker](services/worker/README.md) READMEs
 
 ## Getting started
 
-Full setup instructions will be added once the first services are in place. What exists today:
+The [setup guide](docs/setup.md) has the details. In short:
 
 ```bash
-cp .env.example .env
+pnpm install
+cp .env.example .env    # set WORKER_SERVICE_TOKEN, then: set -a; . ./.env; set +a
 pnpm services:up        # PostgreSQL and Redis via Docker Compose
-pnpm fixtures           # generate synthetic data into .fixtures/ (needs Python 3.11+)
-pnpm test:fixtures      # run the fixture generator's tests
-pnpm api:dev            # API on :3001 (see apps/api/README.md)
-pnpm web:dev            # web app on :3000 (see apps/web/README.md)
+pnpm db:migrate         # apply the SQL migrations
+pnpm demo:seed          # demo organization; prints one API token per role
+(cd services/worker && pip install -e . && python -m supplypilot_worker)   # worker on :8001
+pnpm api:dev            # API on :3001
+pnpm web:dev            # web app on :3000, sign in with a token from the seed
 ```
+
+Then follow the [demo script](docs/demo.md), or run it over the API with
+`DEMO_MANAGER_TOKEN=… DEMO_BUYER_TOKEN=… pnpm demo`.
 
 ### Checks
 

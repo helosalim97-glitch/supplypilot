@@ -24,6 +24,17 @@ pnpm api:dev                  # http://localhost:3001/v1/health
 | `EXPLANATION_DAILY_TOKEN_BUDGET` | `50000` | Tokens one organization may spend on explanations per UTC day (0–10000000) |
 | `EXPLANATION_MAX_OUTPUT_TOKENS` | `800` | Output limit passed to the model (100–4000) |
 
+## Demo data
+
+`pnpm --filter @supplypilot/api demo:seed` (or `pnpm demo:seed` from the root)
+creates the demo organization `harbor-pine-demo` in one transaction and prints
+a fresh 30-day token per role; earlier demo tokens are revoked. Running it
+again writes no data twice. It refuses `NODE_ENV=production` and non-local
+databases unless given `-- --allow-remote`. What it contains is listed in the
+[setup guide](../../docs/setup.md#2-database); the plan is plain data in
+`src/demo/demo-plan.ts` (tested by `test/demo-plan.spec.ts`, and on PostgreSQL
+by `test/demo-seed.db.spec.ts`).
+
 ## Health
 
 `GET /v1/health` returns `200 {"status":"ok","checks":{"database":"up"}}`, or

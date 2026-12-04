@@ -9,6 +9,7 @@
     "dev": "ts-node src/main.ts",
     "migrate": "ts-node src/migrations/cli.ts",
     "migrate:check": "ts-node src/migrations/check-cli.ts",
+    "demo:seed": "ts-node src/demo/seed-cli.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "jest",
     "test:db": "jest --runInBand db.spec"

@@ -127,3 +127,9 @@ jobs:
       - name: Worker database tests
         working-directory: services/worker
         run: python -m pytest tests/test_repository_db.py
+      # The demo seed must keep working against the current schema; the second run only renews tokens.
+      - name: Demo seed (twice)
+        run: |
+          pnpm --filter @supplypilot/api demo:seed > /dev/null
+          pnpm --filter @supplypilot/api demo:seed > "$RUNNER_TEMP/demo-seed.out"
+          grep -q 'only the tokens were renewed' "$RUNNER_TEMP/demo-seed.out"

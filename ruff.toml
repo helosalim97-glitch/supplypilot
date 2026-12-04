@@ -1,4 +1,4 @@
-# Python lint settings for services/worker and packages/fixtures (run with `pnpm lint:py`).
+# Python lint settings for services/worker, packages/fixtures and scripts (run with `pnpm lint:py`).
 target-version = "py311"
 line-length = 130
 

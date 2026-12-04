@@ -8,7 +8,7 @@
   },
   "scripts": {
     "lint": "eslint .",
-    "lint:py": "ruff check services/worker packages/fixtures",
+    "lint:py": "ruff check services/worker packages/fixtures scripts",
     "typecheck": "pnpm -r --if-present run typecheck",
     "test": "pnpm -r --if-present run test",
     "services:up": "docker compose -f infra/compose/docker-compose.yml --env-file .env up -d --wait",
@@ -16,6 +16,8 @@
     "api:dev": "pnpm --filter @supplypilot/api dev",
     "web:dev": "pnpm --filter @supplypilot/web dev",
     "db:migrate": "pnpm --filter @supplypilot/api migrate",
+    "demo:seed": "pnpm --filter @supplypilot/api demo:seed",
+    "demo": "python3 scripts/demo.py",
     "test:fixtures": "cd packages/fixtures && python3 -m unittest discover -s tests -t .",
     "fixtures": "cd packages/fixtures && python3 -m supplypilot_fixtures --out ../../.fixtures",
     "worker:dev": "cd services/worker && python3 -m supplypilot_worker",
