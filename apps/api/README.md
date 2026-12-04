@@ -20,6 +20,9 @@ pnpm api:dev                  # http://localhost:3001/v1/health
 | `WORKER_URL` | — | Base URL of the forecasting worker (`services/worker`); without it reorder runs answer 503 |
 | `WORKER_SERVICE_TOKEN` | — | Shared bearer token for the worker (at least 32 characters) |
 | `WORKER_TIMEOUT_MS` | `15000` | How long a reorder run waits for the worker (100–120000) |
+| `EXPLANATION_MODEL` | `mock` | Model for reorder explanations: `mock` (deterministic, no API key) or `off` (requests answer 503) |
+| `EXPLANATION_DAILY_TOKEN_BUDGET` | `50000` | Tokens one organization may spend on explanations per UTC day (0–10000000) |
+| `EXPLANATION_MAX_OUTPUT_TOKENS` | `800` | Output limit passed to the model (100–4000) |
 
 ## Health
 
@@ -579,6 +582,53 @@ curl -X POST .../scenarios/$ID/runs -H "Authorization: Bearer $TOKEN" \
   versions and snapshots append-only and only let a scenario move to the next
   saved version.
 
+## Reorder explanations
+
+A reorder proposal can be explained in words. The explanation is advice for
+the reviewer: it never changes the proposal, and the numbers stay the ones
+the worker calculated.
+
+1. The facts are built from the stored proposal by ordinary code
+   (`src/explanations/evidence.ts`): suggested quantity, stock, reorder point,
+   safety stock, order-up-to level, demand, lead time, service level and the
+   calculation warnings, each with a stable id such as `calc.reorder_point`.
+   Missing or odd values are left out, not guessed.
+2. The model gets only those facts plus the SKU, warehouse and supplier
+   names, cleaned of control characters and cut to 80 characters, as quoted
+   data. It never sees ids, other proposals or other organizations.
+3. The reply must be JSON `{ "points": [{ "text", "evidence": [id] }] }`
+   (1–8 points, ≤400 characters each, 1–6 citations each). Every cited id must
+   be one of the facts sent, and every number in a point must equal the value
+   of a fact that point cites, rounded to the decimals written (ratios may be
+   written as percentages). Digits inside the names don't count as numbers.
+4. A reply that passes is stored as a `draft`; one that fails is stored as
+   `failed` with issue codes only (`invalid_json`, `invalid_shape`,
+   `missing_citation`, `unknown_evidence`, `unsupported_number`, `too_long`).
+   The raw reply is never stored or logged.
+
+Each explanation keeps the model name and version, the prompt version
+(`reorder-explanation/v1`), the facts sent with their SHA-256, the proposal's
+inputs digest and the tokens used. The default model is a deterministic mock,
+so tests, CI and the demo need no API key.
+
+| Route | Role | |
+|---|---|---|
+| `GET .../reorders/:id/explanations` | viewer | Newest first, at most 50 |
+| `POST .../reorders/:id/explanations` | manager | `201` new draft; `200` + `Idempotent-Replayed: true` when a draft or accepted explanation of the same facts, model and prompt exists (the model isn't called) |
+| `GET .../reorders/:id/explanations/:explanationId` | viewer | |
+| `POST .../reorders/:id/explanations/:explanationId/review` | manager | `{ "decision": "accept" \| "dismiss", "note"? }`; `409 explanation_not_draft` once reviewed |
+
+- `502 model_output_invalid`: the reply failed the checks; it is stored as
+  `failed` and `details` lists each issue as `{ field: <path>, message: <code> }`.
+- `503 model_unavailable`: the model is off or can't be reached; nothing is stored.
+- `429 explanation_budget_exhausted`: the organization used its daily token
+  budget (failed replies count); checked before each call, so concurrent
+  requests can go over by at most one reply each.
+- Generating and reviewing are in the audit trail as
+  `reorder_explanation.generated`, `.accepted` and `.dismissed`. A trigger
+  keeps what the model was given and what it said unchanged, and only lets a
+  draft be accepted or dismissed once.
+
 ## Errors
 
 Every error response has the same shape:
@@ -599,10 +649,12 @@ Every error response has the same shape:
 | 401 | `unauthorized` |
 | 403 | `forbidden`, `self_decision_not_allowed` |
 | 404 | `not_found` |
-| 409 | `duplicate_code`, `idempotency_conflict`, `insufficient_stock`, `import_already_applied`, `purchase_order_not_editable`, `invalid_status_transition`, `purchase_order_not_receivable`, `over_receipt`, `proposal_not_pending`, `proposal_outdated`, `scenario_name_taken`, `stale_version` |
+| 409 | `duplicate_code`, `idempotency_conflict`, `insufficient_stock`, `import_already_applied`, `purchase_order_not_editable`, `invalid_status_transition`, `purchase_order_not_receivable`, `over_receipt`, `proposal_not_pending`, `proposal_outdated`, `scenario_name_taken`, `stale_version`, `explanation_not_draft` |
 | 422 | `validation_failed` (with `details`), `nothing_to_apply` |
+| 429 | `explanation_budget_exhausted` |
 | 500 | `internal_error` |
-| 503 | `worker_unavailable` |
+| 502 | `model_output_invalid` |
+| 503 | `worker_unavailable`, `model_unavailable` |
 
 Each request gets a correlation id: the caller's `X-Request-Id` if it is 8–128
 characters of letters, digits, `.`, `_` or `-`, otherwise a new UUID. It is

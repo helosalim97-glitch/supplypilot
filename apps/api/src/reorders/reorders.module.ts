@@ -16,5 +16,6 @@ import { ReordersRepository } from './reorders.repository';
       useFactory: () => new HttpReorderCandidateSource(loadWorkerClientConfig()),
     },
   ],
+  exports: [ReordersRepository],
 })
 export class ReordersModule {}
