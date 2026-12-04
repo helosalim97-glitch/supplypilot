@@ -600,7 +600,9 @@ the worker calculated.
    (1–8 points, ≤400 characters each, 1–6 citations each). Every cited id must
    be one of the facts sent, and every number in a point must equal the value
    of a fact that point cites, rounded to the decimals written (ratios may be
-   written as percentages). Digits inside the names don't count as numbers.
+   written as percentages). Digits inside a name don't count as numbers when
+   the whole name is written; names without a letter (a SKU called `9`) are
+   never skipped, so they can't hide a number.
 4. A reply that passes is stored as a `draft`; one that fails is stored as
    `failed` with issue codes only (`invalid_json`, `invalid_shape`,
    `missing_citation`, `unknown_evidence`, `unsupported_number`, `too_long`).
@@ -628,6 +630,10 @@ so tests, CI and the demo need no API key.
   `reorder_explanation.generated`, `.accepted` and `.dismissed`. A trigger
   keeps what the model was given and what it said unchanged, and only lets a
   draft be accepted or dismissed once.
+- `test/explanations-abuse.spec.ts` covers broken replies (code fences, extra
+  fields such as `"approve": true`, malformed points, numbers that aren't
+  cited facts), instructions hidden in SKU or supplier names, and replies
+  that use another organization's figures or invented evidence ids.
 
 ## Errors
 

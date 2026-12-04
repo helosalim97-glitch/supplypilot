@@ -49,13 +49,24 @@ export function numberMatches(written: string, value: number): boolean {
   return candidates.some((v) => Number(v.toFixed(decimals)) === stated);
 }
 
-/** Removes the subject names (which may contain digits, e.g. `SKU-1001`) before numbers are read. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Removes the subject names (which may contain digits, e.g. `SKU-1001`) before
+ * numbers are read. Only whole names count (not inside a longer word or
+ * number), and names without a letter are never removed: a SKU called `9`
+ * must not hide the `9` in "order 99".
+ */
 function withoutSubjectNames(text: string, subject: ExplanationSubject): string {
   let out = text;
-  const names = [subject.skuCode, subject.skuName, subject.warehouseCode, subject.supplierCode]
-    .filter((name) => name.length > 0)
+  const names = [...new Set([subject.skuCode, subject.skuName, subject.warehouseCode, subject.supplierCode])]
+    .filter((name) => /\p{L}/u.test(name))
     .sort((a, b) => b.length - a.length);
-  for (const name of names) out = out.split(name).join(' ');
+  for (const name of names) {
+    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])`, 'gu'), ' ');
+  }
   return out;
 }
 
