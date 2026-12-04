@@ -1,0 +1,6 @@
+# Python lint settings for services/worker and packages/fixtures (run with `pnpm lint:py`).
+target-version = "py311"
+line-length = 130
+
+[lint]
+select = ["E", "F", "W", "B"]

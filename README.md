@@ -124,3 +124,19 @@ pnpm test:fixtures      # run the fixture generator's tests
 pnpm api:dev            # API on :3001 (see apps/api/README.md)
 pnpm web:dev            # web app on :3000 (see apps/web/README.md)
 ```
+
+### Checks
+
+The same checks run in GitHub Actions (`.github/workflows/ci.yml`) on every pull request and push to `main`:
+
+```bash
+pnpm lint                                   # ESLint for the TypeScript apps
+pnpm lint:py                                # Ruff for the worker and fixtures (needs `pip install ruff`)
+pnpm typecheck && pnpm test                 # all packages; database suites skip without TEST_DATABASE_URL
+pnpm --filter @supplypilot/api migrate:check   # folder rules; with DATABASE_URL, applies everything to that empty database twice
+TEST_DATABASE_URL=postgres://... pnpm --filter @supplypilot/api test:db   # API suites on real PostgreSQL
+```
+
+`migrate:check` refuses misnamed or stray files, duplicate or missing versions, empty files and
+top-level `BEGIN`/`COMMIT` (the runner already wraps each migration in a transaction). Its
+database part must point at an empty database; it fails if `schema_migrations` already exists.
